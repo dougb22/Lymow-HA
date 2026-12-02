@@ -8,10 +8,11 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import CognitoAuth, LymowClient
+from .api import CognitoAuth, LymowAuthError, LymowClient
 from .const import (
     AUTH_METHOD_APPLE,
     AUTH_METHOD_GOOGLE,
@@ -66,26 +67,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     auth    = CognitoAuth(region, session)
 
     # Restore stored tokens to avoid re-login on every HA restart
-    if entry.data.get("refresh_token"):
-        auth.from_dict(entry.data)
-        try:
-            await auth.ensure_valid(email or None, password or None)
-        except Exception:
-            if auth_method in (AUTH_METHOD_GOOGLE, AUTH_METHOD_APPLE):
-                _LOGGER.error(
-                    "%s OAuth tokens expired for %s — reconfigure the integration",
-                    auth_method.capitalize(),
-                    thing_name,
-                )
-                raise
-            _LOGGER.warning("Stored tokens invalid for %s — re-logging in", thing_name)
+    try:
+        if entry.data.get("refresh_token"):
+            auth.from_dict(entry.data)
+            try:
+                await auth.ensure_valid(email or None, password or None)
+            except LymowAuthError:
+                if auth_method in (AUTH_METHOD_GOOGLE, AUTH_METHOD_APPLE) or not (email and password):
+                    raise
+                _LOGGER.warning("Stored tokens invalid for %s — re-logging in", thing_name)
+                await auth.login(email, password)
+                await auth.get_aws_credentials()
+        elif email and password:
             await auth.login(email, password)
             await auth.get_aws_credentials()
-    elif email and password:
-        await auth.login(email, password)
-        await auth.get_aws_credentials()
-    else:
-        raise Exception("No credentials available — reconfigure the integration")
+        else:
+            raise ConfigEntryAuthFailed("No stored credentials — sign in again")
+    except LymowAuthError as err:
+        # Triggers Home Assistant's reauth flow (Settings → Devices & Services → Lymow)
+        _LOGGER.error(
+            "Lymow sign-in expired for %s (%s) — re-authenticate from the integration card",
+            thing_name,
+            auth_method,
+        )
+        raise ConfigEntryAuthFailed(str(err)) from err
 
     client = LymowClient(region, auth, session)
 

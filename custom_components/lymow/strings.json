@@ -17,6 +17,14 @@
           "password": "Password"
         }
       },
+      "reauth_confirm": {
+        "title": "Lymow Sign-In Expired",
+        "description": "Your Lymow sign-in has expired. Enter your Lymow app credentials to reconnect.",
+        "data": {
+          "email": "Email",
+          "password": "Password"
+        }
+      },
       "google": {
         "title": "Google Login",
         "description": "Open [this sign-in page]({auth_url}) in a **new browser tab**, follow the steps to get the code, then paste it below.\n\nOr copy the URL from the field below.",
@@ -48,7 +56,10 @@
     },
     "abort": {
       "already_configured": "This robot is already configured",
-      "no_devices": "No robots found on this account"
+      "no_devices": "No robots found on this account",
+      "reauth_successful": "Re-authenticated successfully",
+      "wrong_account": "That sign-in does not include this robot. Sign in with the account this robot was set up with.",
+      "unknown": "Unexpected error — check the HA logs"
     }
   },
   "options": {

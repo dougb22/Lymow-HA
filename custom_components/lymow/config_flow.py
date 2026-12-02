@@ -56,6 +56,81 @@ class LymowConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._oauth_state    = ""
         self._pkce_verifier  = ""
         self._cached_oauth_url = ""
+        self._reauth_entry: config_entries.ConfigEntry | None = None
+
+    # ── Reauth (entry exists, sign-in expired) ──────────────────
+
+    async def async_step_reauth(self, entry_data: dict) -> FlowResult:
+        """Entry point when Home Assistant detects an expired Lymow sign-in."""
+        self._reauth_entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        entry = self._reauth_entry
+        self._region = entry.data[CONF_REGION]
+        self._email = entry.data.get(CONF_EMAIL, "")
+        self._auth_method = entry.data.get(CONF_AUTH_METHOD, AUTH_METHOD_PASSWORD)
+        if self._auth_method == AUTH_METHOD_GOOGLE:
+            return await self.async_step_google()
+        if self._auth_method == AUTH_METHOD_APPLE:
+            return await self.async_step_apple()
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input: dict | None = None) -> FlowResult:
+        """Re-enter email/password for an email-password entry."""
+        errors: dict[str, str] = {}
+
+        if user_input:
+            self._email = user_input[CONF_EMAIL]
+            password = user_input[CONF_PASSWORD]
+            try:
+                session = async_get_clientsession(self.hass)
+                auth = CognitoAuth(self._region, session)
+                await auth.login(self._email, password)
+                await auth.get_aws_credentials()
+
+                client = LymowClient(self._region, auth, session)
+                self._devices = await client.get_device_list()
+
+                self._auth = auth
+                self._password = password
+            except LymowAuthError:
+                errors["base"] = "invalid_auth"
+            except aiohttp.ClientConnectionError:
+                errors["base"] = "cannot_connect"
+            except Exception:
+                _LOGGER.exception("Unexpected error during Lymow reauth")
+                errors["base"] = "unknown"
+            else:
+                return await self._finish_reauth()
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({
+                vol.Required(CONF_EMAIL, default=self._email): str,
+                vol.Required(CONF_PASSWORD): str,
+            }),
+            errors=errors,
+        )
+
+    async def _finish_reauth(self) -> FlowResult:
+        """Store fresh tokens on the existing entry and reload it."""
+        entry = self._reauth_entry
+        if entry is None:
+            return self.async_abort(reason="unknown")
+        if not any(_thing_name(d) == entry.data["thing_name"] for d in self._devices):
+            return self.async_abort(reason="wrong_account")
+
+        self.hass.config_entries.async_update_entry(
+            entry,
+            data={
+                **entry.data,
+                CONF_EMAIL:       self._email,
+                CONF_PASSWORD:    self._password,
+                CONF_AUTH_METHOD: self._auth_method,
+                "refresh_token":  self._auth.refresh_token,
+                "id_token":       self._auth.id_token,
+            },
+        )
+        await self.hass.config_entries.async_reload(entry.entry_id)
+        return self.async_abort(reason="reauth_successful")
 
     # ── Step 1: Choose auth method ──────────────────────────────
 
@@ -195,6 +270,8 @@ class LymowConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     step_id, provider_label, errors={"base": "unknown"},
                 )
             else:
+                if self._reauth_entry is not None:
+                    return await self._finish_reauth()
                 if not self._devices:
                     return self.async_abort(reason="no_devices")
                 if len(self._devices) == 1:
