@@ -93,7 +93,7 @@ class LymowConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self._password = password
             except LymowAuthError:
                 errors["base"] = "invalid_auth"
-            except aiohttp.ClientConnectionError:
+            except aiohttp.ClientError:
                 errors["base"] = "cannot_connect"
             except Exception:
                 _LOGGER.exception("Unexpected error during Lymow reauth")
@@ -263,6 +263,11 @@ class LymowConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 _LOGGER.error("%s OAuth failed: %s", provider_label, e)
                 return self._show_oauth_form(
                     step_id, provider_label, errors={"base": "invalid_auth"},
+                )
+            except aiohttp.ClientError as e:
+                _LOGGER.error("%s OAuth could not reach Lymow: %s", provider_label, e)
+                return self._show_oauth_form(
+                    step_id, provider_label, errors={"base": "cannot_connect"},
                 )
             except Exception:
                 _LOGGER.exception("Unexpected error during %s OAuth", provider_label)
